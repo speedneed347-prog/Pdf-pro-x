@@ -252,6 +252,28 @@ class ScannerViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun importScannedPdfUri(
+        pdfUri: Uri,
+        onSaved: (DocumentEntity) -> Unit
+    ) {
+        viewModelScope.launch {
+            _state.update { it.copy(isSaving = true, error = null) }
+            runCatching {
+                container.documentRepository.importPdfFromUri(pdfUri, DocumentCategory.SCANNED)
+            }.onSuccess { doc ->
+                _state.update { it.copy(isSaving = false, savedDocument = doc) }
+                onSaved(doc)
+            }.onFailure { e ->
+                _state.update {
+                    it.copy(
+                        isSaving = false,
+                        error = e.localizedMessage ?: "Failed to save scanned PDF."
+                    )
+                }
+            }
+        }
+    }
+
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {

@@ -1,9 +1,14 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
@@ -46,8 +51,11 @@ import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material.icons.outlined.AddAPhoto
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.FlashOff
 import androidx.compose.material.icons.outlined.FlashOn
 import androidx.compose.material.icons.outlined.PhotoLibrary
@@ -78,8 +86,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -101,8 +112,17 @@ import com.example.domain.model.ScanQuad
 import com.example.domain.scanner.DocumentImageProcessor
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.viewmodel.ScannerUiState
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import java.io.File
 import java.util.concurrent.Executors
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 @Composable
 fun ScannerScreen(
@@ -111,7 +131,7 @@ fun ScannerScreen(
     onToggleTorch: () -> Unit,
     onToggleAutoCapture: () -> Unit,
     onCapturedFile: (File, ScanQuad) -> Unit,
-    onAddGalleryUris: (List<android.net.Uri>) -> Unit,
+    onAddGalleryUris: (List<Uri>) -> Unit,
     onEnterReview: () -> Unit,
     onReturnToCamera: () -> Unit,
     onSelectPage: (Int) -> Unit,
@@ -121,9 +141,145 @@ fun ScannerScreen(
     onMovePage: (Int, Int) -> Unit,
     onDeletePage: () -> Unit,
     onSavePdf: (String, (DocumentEntity) -> Unit) -> Unit,
+    onImportScannedPdfUri: (Uri, (DocumentEntity) -> Unit) -> Unit,
     onSavedComplete: (DocumentEntity) -> Unit
 ) {
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    var useCameraXFallback by remember { mutableStateOf(false) }
+    var gmsLaunchAttempted by remember { mutableStateOf(false) }
+    var gmsError by remember { mutableStateOf<String?>(null) }
+
+    val gmsScannerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
+            val pdfUri = scanResult?.pdf?.uri
+            val pageUris = scanResult?.pages?.map { it.imageUri }.orEmpty()
+            when {
+                pdfUri != null -> onImportScannedPdfUri(pdfUri, onSavedComplete)
+                pageUris.isNotEmpty() -> {
+                    useCameraXFallback = true
+                    onAddGalleryUris(pageUris)
+                }
+                else -> onBack()
+            }
+        } else if (result.resultCode == Activity.RESULT_CANCELED) {
+            onBack()
+        } else {
+            gmsError = "Unable to complete document scan."
+        }
+    }
+
+    fun launchGoogleDocumentScanner() {
+        val hostActivity = activity
+        if (hostActivity == null) {
+            useCameraXFallback = true
+            return
+        }
+        gmsError = null
+        val options = GmsDocumentScannerOptions.Builder()
+            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+            .setResultFormats(
+                GmsDocumentScannerOptions.RESULT_FORMAT_JPEG,
+                GmsDocumentScannerOptions.RESULT_FORMAT_PDF
+            )
+            .setGalleryImportAllowed(true)
+            .setPageLimit(50)
+            .build()
+
+        GmsDocumentScanning.getClient(options)
+            .getStartScanIntent(hostActivity)
+            .addOnSuccessListener { intentSender ->
+                runCatching {
+                    val req = IntentSenderRequest.Builder(intentSender).build()
+                    gmsScannerLauncher.launch(req)
+                }.onFailure { err ->
+                    gmsError = err.localizedMessage ?: "Failed to open scanner."
+                }
+            }
+            .addOnFailureListener { err ->
+                gmsError = err.localizedMessage ?: "Smart auto-edge scanner is unavailable on this device."
+            }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!useCameraXFallback && !gmsLaunchAttempted && !state.isReviewMode) {
+            gmsLaunchAttempted = true
+            launchGoogleDocumentScanner()
+        }
+    }
+
+    if (!useCameraXFallback && !state.isReviewMode) {
+        Scaffold(
+            topBar = {
+                @OptIn(ExperimentalMaterial3Api::class)
+                TopAppBar(
+                    title = { Text(stringResource(R.string.scanner_title)) },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.action_back))
+                        }
+                    }
+                )
+            }
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (state.isSaving) {
+                    CircularProgressIndicator()
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = stringResource(R.string.scanner_save_pdf),
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                } else if (gmsError != null || state.error != null) {
+                    EmptyStatePanel(
+                        icon = Icons.Outlined.DocumentScanner,
+                        title = stringResource(R.string.scanner_google_unavailable),
+                        subtitle = gmsError ?: state.error.orEmpty()
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Button(
+                        onClick = { useCameraXFallback = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("scanner_use_camerax_btn")
+                    ) {
+                        Icon(Icons.Outlined.CameraAlt, null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.scanner_use_camerax))
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { launchGoogleDocumentScanner() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("scanner_retry_smart_btn")
+                    ) {
+                        Text(stringResource(R.string.scanner_retry_smart))
+                    }
+                } else {
+                    CircularProgressIndicator()
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = stringResource(R.string.scanner_opening_google),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        return
+    }
+
     var hasCameraPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -308,7 +464,7 @@ private fun CameraXViewfinderContent(
             }
         )
 
-        // Crisp live document edge polygon overlay
+        // Google Files-style soft translucent blue-to-mint edge detection polygon
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
@@ -325,34 +481,39 @@ private fun CameraXViewfinderContent(
                 lineTo(p4.x, p4.y)
                 close()
             }
-            drawPath(path, Color(0x281A73E8))
-            drawPath(path, Color(0xFF8AB4F8), style = Stroke(width = 4f))
-            listOf(p1, p2, p3, p4).forEach { corner ->
-                drawCircle(Color.White, radius = 10f, center = corner)
-                drawCircle(Color(0xFF1A73E8), radius = 6f, center = corner)
-            }
+            val borderBrush = Brush.linearGradient(
+                colors = listOf(Color(0xFF6BA6FF), Color(0xFF4285F4), Color(0xFF5CE1A6)),
+                start = p1,
+                end = p3
+            )
+            drawPath(path, Color(0x364285F4))
+            drawPath(
+                path = path,
+                brush = borderBrush,
+                style = Stroke(width = 7f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
         }
 
-        // Top controls bar
+        // Top controls bar (X close button on left, flash & auto toggle on right)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
                 onClick = onBack,
                 modifier = Modifier
-                    .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f), CircleShape)
             ) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.action_back), tint = Color.White)
+                Icon(Icons.Outlined.Close, stringResource(R.string.action_close), tint = Color.White)
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Surface(
-                    color = if (state.autoCaptureEnabled) Color(0xFF1A73E8) else Color.Black.copy(alpha = 0.45f),
+                    color = if (state.autoCaptureEnabled) Color(0xFF1A73E8) else Color.Black.copy(alpha = 0.55f),
                     shape = RoundedCornerShape(50),
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
@@ -367,7 +528,7 @@ private fun CameraXViewfinderContent(
                 }
                 IconButton(
                     onClick = onToggleTorch,
-                    modifier = Modifier.background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                    modifier = Modifier.background(Color.Black.copy(alpha = 0.55f), CircleShape)
                 ) {
                     Icon(
                         if (state.torchEnabled) Icons.Outlined.FlashOn else Icons.Outlined.FlashOff,
@@ -378,80 +539,120 @@ private fun CameraXViewfinderContent(
             }
         }
 
-        // Bottom shutter bar
-        Row(
+        // Floating "Scanning..." status pill above shutter bar (matches Google Files)
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.55f))
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 20.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            IconButton(
-                onClick = onOpenGallery,
-                modifier = Modifier
-                    .size(52.dp)
-                    .background(Color.White.copy(alpha = 0.16f), CircleShape)
-                    .testTag("scanner_gallery_btn")
-            ) {
-                Icon(Icons.Outlined.PhotoLibrary, stringResource(R.string.action_import_images), tint = Color.White)
-            }
-
-            // Shutter button
-            Box(
-                modifier = Modifier
-                    .size(72.dp)
-                    .border(3.dp, Color.White, CircleShape)
-                    .padding(5.dp)
-                    .clip(CircleShape)
-                    .background(Color.White)
-                    .clickable {
-                        val cap = imageCapture ?: return@clickable
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        val rawFile = File(context.cacheDir, "scans/cap_${System.currentTimeMillis()}.jpg")
-                        rawFile.parentFile?.mkdirs()
-                        val outputOptions = ImageCapture.OutputFileOptions.Builder(rawFile).build()
-                        val snapQuad = detectedQuad
-                        cap.takePicture(
-                            outputOptions,
-                            ContextCompat.getMainExecutor(context),
-                            object : ImageCapture.OnImageSavedCallback {
-                                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                                    onCapturedFile(rawFile, snapQuad)
-                                }
-
-                                override fun onError(exception: ImageCaptureException) {
-                                    // Handled gracefully without crashing
-                                }
-                            }
-                        )
-                    }
-                    .testTag("scanner_shutter_btn")
-            )
-
-            // Page counter / Review button
             Surface(
-                color = if (state.pages.isNotEmpty()) Color(0xFF1A73E8) else Color.White.copy(alpha = 0.16f),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(enabled = state.pages.isNotEmpty(), onClick = onEnterReview)
-                    .testTag("scanner_review_btn")
+                color = Color(0xCC1E1E1E),
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.padding(bottom = 18.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "${state.pages.size}",
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleMedium
+                    Icon(
+                        imageVector = Icons.Outlined.Description,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
                     )
-                    if (state.pages.isNotEmpty()) {
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Icon(Icons.Outlined.Check, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = stringResource(R.string.scanner_scanning_hint),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
+
+            // Bottom dark shutter bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 28.dp, vertical = 24.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onOpenGallery,
+                    modifier = Modifier
+                        .size(54.dp)
+                        .background(Color(0xFF004A77), CircleShape)
+                        .testTag("scanner_gallery_btn")
+                ) {
+                    Icon(
+                        Icons.Outlined.PhotoLibrary,
+                        stringResource(R.string.action_import_images),
+                        tint = Color(0xFFC2E7FF)
+                    )
+                }
+
+                // Double-ring white shutter button
+                Box(
+                    modifier = Modifier
+                        .size(76.dp)
+                        .border(2.5.dp, Color.White, CircleShape)
+                        .padding(5.dp)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                        .clickable {
+                            val cap = imageCapture ?: return@clickable
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            val rawFile = File(context.cacheDir, "scans/cap_${System.currentTimeMillis()}.jpg")
+                            rawFile.parentFile?.mkdirs()
+                            val outputOptions = ImageCapture.OutputFileOptions.Builder(rawFile).build()
+                            val snapQuad = detectedQuad
+                            cap.takePicture(
+                                outputOptions,
+                                ContextCompat.getMainExecutor(context),
+                                object : ImageCapture.OnImageSavedCallback {
+                                    override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                                        onCapturedFile(rawFile, snapQuad)
+                                    }
+
+                                    override fun onError(exception: ImageCaptureException) {
+                                        // Handled gracefully without crashing
+                                    }
+                                }
+                            )
+                        }
+                        .testTag("scanner_shutter_btn")
+                )
+
+                // Page counter / Review button
+                Surface(
+                    color = if (state.pages.isNotEmpty()) Color(0xFF1A73E8) else Color(0xFF222222),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .size(54.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = state.pages.isNotEmpty(), onClick = onEnterReview)
+                        .testTag("scanner_review_btn")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (state.pages.isNotEmpty()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "${state.pages.size}",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Icon(Icons.Outlined.Check, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            }
+                        } else {
+                            Text(
+                                text = "0",
+                                color = Color.White.copy(alpha = 0.6f),
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        }
                     }
                 }
             }

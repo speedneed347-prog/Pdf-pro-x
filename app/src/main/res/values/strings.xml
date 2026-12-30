@@ -149,6 +149,11 @@
     <string name="scanner_crop_hint">Drag corners to adjust perspective crop</string>
     <string name="scanner_apply_crop">Apply Crop</string>
     <string name="scanner_retake_add">Add Page</string>
+    <string name="scanner_opening_google">Opening Smart Scanner…</string>
+    <string name="scanner_google_unavailable">Smart auto-edge scanner is unavailable on this device.</string>
+    <string name="scanner_use_camerax">Use Built-in Camera</string>
+    <string name="scanner_retry_smart">Open Smart Scanner</string>
+    <string name="scanner_scanning_hint">Hold steady — detecting document edges…</string>
 
     <!-- Smart Upload Assistant -->
     <string name="upload_title">Smart Upload Assistant</string>

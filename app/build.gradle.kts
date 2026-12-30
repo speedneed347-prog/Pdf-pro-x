@@ -109,6 +109,7 @@ dependencies {
   implementation(libs.coil.compose)
   implementation(libs.pdfbox.android)
   implementation(libs.mlkit.text.recognition)
+  implementation(libs.mlkit.document.scanner)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   // implementation(libs.firebase.firestore)

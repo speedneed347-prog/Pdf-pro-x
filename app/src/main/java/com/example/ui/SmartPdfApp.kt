@@ -507,6 +507,7 @@ fun SmartPdfApp(
                                 onMovePage = scannerVm::movePage,
                                 onDeletePage = scannerVm::deleteActivePage,
                                 onSavePdf = scannerVm::saveScanAsPdf,
+                                onImportScannedPdfUri = scannerVm::importScannedPdfUri,
                                 onSavedComplete = { saved ->
                                     compressorVm.loadDocument(saved)
                                     navController.navigate(Routes.COMPRESS) {

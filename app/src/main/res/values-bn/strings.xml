@@ -149,6 +149,11 @@
     <string name="scanner_crop_hint">কোণা টেনে পার্সপেক্টিভ ক্রপ ঠিক করুন</string>
     <string name="scanner_apply_crop">ক্রপ প্রয়োগ করুন</string>
     <string name="scanner_retake_add">পৃষ্ঠা যোগ করুন</string>
+    <string name="scanner_opening_google">স্মার্ট স্ক্যানার খোলা হচ্ছে…</string>
+    <string name="scanner_google_unavailable">এই ডিভাইসে অটো-এজ স্মার্ট স্ক্যানার উপলব্ধ নয়।</string>
+    <string name="scanner_use_camerax">বিল্ট-ইন ক্যামেরা ব্যবহার করুন</string>
+    <string name="scanner_retry_smart">স্মার্ট স্ক্যানার খুলুন</string>
+    <string name="scanner_scanning_hint">স্থির রাখুন — ডকুমেন্টের কোণা খোঁজা হচ্ছে…</string>
 
     <!-- Smart Upload Assistant -->
     <string name="upload_title">স্মার্ট আপলোড সহায়ক</string>
