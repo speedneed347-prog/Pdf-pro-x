@@ -1,12 +1,18 @@
 package com.example
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.res.AssetManager
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.CompositionLocalProvider
@@ -21,6 +27,14 @@ import com.example.ui.SmartPdfApp
 import com.example.ui.theme.SmartPdfProTheme
 import com.example.ui.viewmodel.MainViewModel
 import java.util.Locale
+
+private class LocalizedContextWrapper(
+    base: Context,
+    private val localized: Context
+) : ContextWrapper(base) {
+    override fun getResources(): Resources = localized.resources
+    override fun getAssets(): AssetManager = localized.assets
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -43,16 +57,21 @@ class MainActivity : ComponentActivity() {
             val prefs by mainViewModel.preferences.collectAsStateWithLifecycle()
             val isBengali = prefs.languageCode == "bn"
             val baseContext = LocalContext.current
-            val localizedContext = remember(baseContext, prefs.languageCode) {
+            val localizedConfigContext = remember(baseContext, prefs.languageCode) {
                 val locale = Locale.forLanguageTag(prefs.languageCode)
                 val cfg = Configuration(baseContext.resources.configuration)
                 cfg.setLocale(locale)
                 baseContext.createConfigurationContext(cfg)
             }
+            val wrappedContext = remember(baseContext, localizedConfigContext) {
+                LocalizedContextWrapper(baseContext, localizedConfigContext)
+            }
 
             CompositionLocalProvider(
-                LocalContext provides localizedContext,
-                LocalConfiguration provides localizedContext.resources.configuration
+                LocalContext provides wrappedContext,
+                LocalConfiguration provides localizedConfigContext.resources.configuration,
+                LocalActivityResultRegistryOwner provides this@MainActivity,
+                LocalOnBackPressedDispatcherOwner provides this@MainActivity
             ) {
                 SmartPdfProTheme(
                     themeMode = prefs.themeMode,
